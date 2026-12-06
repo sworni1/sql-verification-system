@@ -36,7 +36,20 @@ def main() -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
         with psycopg.connect(os.environ["NORTHWIND_ADMIN_DSN"]) as target:
             if target.execute("SELECT 1 FROM information_schema.tables WHERE table_schema='public'").fetchone():
-                raise RuntimeError("Target is not empty; refusing to overwrite tables")
+                expected = {identifier(t) for t in tables}
+                actual = {r[0] for r in target.execute(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema='public'")}
+                if actual != expected:
+                    raise RuntimeError("Target schema differs; refusing to overwrite tables")
+                for table in tables:
+                    source_count = source.execute(
+                        'SELECT COUNT(*) FROM "' + table.replace('"', '""') + '"').fetchone()[0]
+                    count = target.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(
+                        sql.Identifier(identifier(table)))).fetchone()[0]
+                    if count != source_count:
+                        raise RuntimeError(f"Row count differs for {table}; refusing to overwrite data")
+                print("Existing Northwind matches source table counts; import skipped.", flush=True)
+                return
             for table in tables:
                 columns = source.execute("SELECT name,type,pk FROM pragma_table_info(?)", (table,)).fetchall()
                 definitions = [sql.SQL("{} {}").format(sql.Identifier(identifier(name)),

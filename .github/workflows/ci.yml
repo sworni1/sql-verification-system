@@ -32,7 +32,7 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Ruff
-        run: python -m ruff check src tests
+        run: python -m ruff check src tests start.py run_site.py docker
 
       - name: Mypy
         run: python -m mypy
@@ -57,3 +57,23 @@ jobs:
 
       - name: Pytest
         run: python -m pytest
+
+  docker-bootstrap:
+    name: fresh clone Docker startup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bootstrap without local files or host dependencies
+        run: python start.py
+      - name: Verify authentication and PostgreSQL query
+        run: python docker/smoke_site.py
+      - name: Verify repeat startup preserves the installation
+        run: |
+          python start.py
+          python docker/smoke_site.py
+      - name: Container logs
+        if: always()
+        run: docker compose -f compose.northwind.yaml logs --tail 100

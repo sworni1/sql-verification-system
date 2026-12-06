@@ -1,11 +1,119 @@
 # VCSQL: веб-интерфейс проверки SQL
 
-Сайт, серверный API `/v1` и автономный бенчмарк находятся в пакете `vcsql`.
-Запустите `vcsql serve` и откройте http://127.0.0.1:8000 в браузере.
-Первоначальная настройка хранилища и создание пользователя описаны в инструкции ниже.
-Инструкции командной версии: [эксплуатация](docs/OPERATIONS.md).
-Семь сценариев ниже — демонстрационные проверки, а не промышленные гарантии.
-Бизнес-покрытие серверного запроса определяется только выбранными метриками.
+Система проверяет SQL перед выполнением и показывает результат в браузере.
+Можно задать вопрос модели DeepSeek или вставить готовый SQL без обращения к модели.
+
+## Запуск после клонирования
+
+Требуются Python 3.11+ и запущенный Docker Desktop (Linux containers) либо Docker Engine
+с Compose v2. Устанавливать зависимости Python на компьютер не нужно: они устанавливаются
+при сборке Docker-образа. Первый запуск требует интернета для образов и загрузки Northwind.
+
+В корне клонированного репозитория выполните:
+
+```powershell
+python start.py
+```
+
+В Linux/macOS при необходимости используйте `python3 start.py`.
+Скрипт создаёт `.env` со случайными паролями, загружает Northwind из upstream-проекта,
+создаёт PostgreSQL, импортирует данные, создаёт служебную базу, администратора и подключения.
+Логин выводится в терминале, пароль находится в `VCSQL_ADMIN_PASSWORD` файла `.env`.
+Сразу можно выполнять SQL; для вопросов на русском добавьте ключ DeepSeek, как описано ниже.
+
+Повторный `python start.py` сохраняет пользователей и настройки. Импорт пропускается,
+если набор таблиц и число строк совпадают с исходной Northwind; при расхождении скрипт
+останавливается без перезаписи базы. Не удаляйте `.env`: пароли связаны с Docker-томом.
+
+## Повторный запуск настроенного сайта
+
+Из каталога `prototype` при запущенном Docker Desktop:
+
+```powershell
+docker compose -f compose.northwind.yaml up -d --build
+docker compose -f compose.northwind.yaml ps
+```
+
+Откройте [сайт](http://127.0.0.1:8001), войдите в учётную запись и выберите источник
+**Northwind PostgreSQL**. Логин и первоначальный пароль находятся в локальном `.env`:
+`VCSQL_ADMIN_EMAIL` и `VCSQL_ADMIN_PASSWORD`. Изменение строки пароля не меняет пароль в БД.
+
+Эта команда запускает уже подготовленный стенд. Локальные `.env`,
+`.docker-state/service.db` и `northwind.db` создаёт `start.py`; они не хранятся в Git.
+Дополнительные инструкции: [эксплуатация](docs/OPERATIONS.md).
+
+```text
+Браузер :8001 → контейнер app → контейнер northwind-db :5432
+                          └→ SQLite: пользователи, настройки, история
+```
+
+Northwind работает в PostgreSQL 15: 13 таблиц, 16 282 заказа и 609 283 позиции
+заказов в импортированной на этом стенде версии. Данные сохраняются в Docker-томе
+`northwind-postgres`. Сайт использует роль `northwind_reader` с правами только на чтение.
+В PostgreSQL имена приведены к нижнему регистру: `Order Details` → `order_details`,
+`OrderID` → `orderid`. Хранилище сайта отдельно: `.docker-state/service.db` (SQLite).
+На новом стенде создаётся SQLite-источник `Demo sales` для сравнения. В ранее настроенной
+установке также сохраняется исходное SQLite-подключение `Northwind`.
+
+## Ключ DeepSeek
+
+Вставьте свой ключ в `.env`:
+
+```dotenv
+DEEPSEEK_API_KEY=your_api_key
+```
+
+После изменения ключа пересоздайте только контейнер сайта:
+
+```powershell
+docker compose -f compose.northwind.yaml up -d --force-recreate app
+```
+
+Адрес API, модель и ссылку `env:DEEPSEEK_API_KEY` задаёт профиль модели в настройках
+Docker-сайта. Переменные `DEEPSEEK_BASE_URL` и `DEEPSEEK_MODEL` используются локальным
+`run_site.py`; этот скрипт не запускается в Docker. API-ключ в код вставлять не нужно.
+Пустой ключ не включает MockLLM для произвольных вопросов: используйте готовый SQL.
+
+## Работа с Northwind
+
+Для первой проверки выберите тип «Готовый SQL» и выполните:
+
+```sql
+SELECT COUNT(*) AS order_count FROM orders;
+```
+
+Пример выручки по категориям с учётом скидок:
+
+```sql
+SELECT p.categoryid,
+       SUM(d.unitprice * d.quantity * (1 - d.discount)) AS total_sales
+FROM order_details AS d
+JOIN products AS p ON d.productid = p.productid
+GROUP BY p.categoryid;
+```
+
+Northwind не содержит отдельной себестоимости: сценарий «прибыль = выручка − себестоимость»
+проверяется на встроенном демо. Бизнес-формулы сервер проверяет по выбранным метрикам;
+без них Б4 получает статус `no_metrics_selected`. Получение строк не доказывает
+корректность бизнес-смысла запроса.
+
+Для DBeaver: `127.0.0.1:5433`, база `northwind`, пользователь `northwind_reader`,
+пароль — `NORTHWIND_READER_PASSWORD` из `.env`. Внутри Docker используется адрес
+`northwind-db:5432`, а не `localhost:5433`.
+
+## Управление стендом
+
+```powershell
+docker compose -f compose.northwind.yaml logs --tail 100 app northwind-db
+docker compose -f compose.northwind.yaml stop
+docker compose -f compose.northwind.yaml up -d
+```
+
+Остановка и пересоздание контейнеров сохраняют данные. Импорт повторно запускать
+не требуется; импортёр отказывается перезаписывать непустую PostgreSQL.
+Не удаляйте Docker-том и `.docker-state`, если нужны данные и история.
+
+## Возможности сайта
 
 Сайт содержит формы подключения базы и модели, редактор вопросов и SQL, ход проверки,
 таблицу результатов с выгрузкой JSON, историю и рецензирование. Расширенные настройки
@@ -13,7 +121,7 @@
 история очищается каждые 60 секунд по сроку хранения 30 дней.
 См. границы проверок в инструкции эксплуатации.
 
-# Автономный демонстрационный прототип
+## Автономное демо и разработка
 
 Прототип к теме 4.1. LLM генерирует SQL к базе, пять детерминированных барьеров проверяют
 запрос до исполнения и после него, а цикл исправления запускается **только по объективному
@@ -40,7 +148,7 @@
 - Метрику `harm rate` — долю изначально корректных запросов, испорченных циклом.
 - Принудительную маску PII и проверку грантов роли до исполнения запроса.
 
-## Быстрый старт
+## Запуск CLI-демо
 
 ```bash
 pip install -e '.[dev]'         # пакет и dev-зависимости
@@ -48,6 +156,18 @@ python run_demo.py              # = vcsql bench: 7 сценариев и мет�
 python run_demo.py --json       # только метрики, JSON
 make gates                      # ruff + mypy + pytest, покрытие не ниже 85 %
 ```
+
+Проверки в PowerShell из настроенного виртуального окружения:
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check src tests run_site.py docker
+.\.venv\Scripts\python.exe -m mypy
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Интеграционные тесты PostgreSQL требуют отдельной тестовой базы через
+`VCSQL_TEST_POSTGRES`; Northwind не подходит под их фикстуру `regions(id, name)`
+из трёх строк. Без этой переменной два теста пропускаются. См. [эксплуатацию](docs/OPERATIONS.md).
 
 Отдельные команды CLI:
 
@@ -68,8 +188,8 @@ vcsql schema --role auditor              # таблицы, столбцы и п�
 
 ```bash
 export OPENAI_API_KEY=...
-export OPENAI_BASE_URL=https://api.deepseek.com/v1
-export OPENAI_MODEL=deepseek-chat
+export OPENAI_BASE_URL=https://api.deepseek.com
+export OPENAI_MODEL=deepseek-flash
 ```
 
 ```python
@@ -123,6 +243,11 @@ p95 задержки                       14.9 мс
 ```
 prototype/
 ├── run_demo.py            запуск демо без установки (= vcsql bench)
+├── start.py               автоматический запуск после клонирования, без pip на хосте
+├── run_site.py            локальный сайт :8000, загрузка .env
+├── compose.northwind.yaml сайт :8001 и отдельная Northwind PostgreSQL :5433
+├── compose.yaml           альтернативная командная установка со служебной PostgreSQL
+├── docker/                импорт Northwind из SQLite в PostgreSQL
 ├── pyproject.toml         метаданные, зависимости, настройки ruff/mypy/pytest
 ├── Makefile               make gates / test / demo
 ├── .env.example           модель, роль, бюджет попыток, журнал аудита
@@ -137,8 +262,13 @@ prototype/
 │   ├── scenarios.py       7 сценариев: вопросы, ответы модели, эталонный SQL
 │   ├── metrics.py         бенчмарк: first-pass EX, final EX, harm rate, p95
 │   ├── audit.py           журнал решений в JSON Lines
-│   └── cli.py             vcsql bench / verify / schema
-├── tests/                 39 тестов: конвейер, адаптеры модели, конфиг и CLI
+│   ├── cli.py             команды сервера, администрирования и CLI-демо
+│   ├── server.py          API, авторизация, задания и рецензирование
+│   ├── store.py           пользователи, история и версии настроек
+│   ├── execution.py       адаптеры SQLite и PostgreSQL
+│   ├── web/               HTML, CSS и JavaScript сайта
+│   └── tui.py             прежний терминальный клиент API
+├── tests/                 проверки конвейера, API, доступа и клиентов
 └── docs/                  архитектура, ADR, спека
 ```
 
@@ -161,6 +291,10 @@ prototype/
 
 ## Ограничения
 
+Пункты ниже описывают автономное CLI-демо. У сайта есть авторизация, очередь заданий,
+каталог метрик и отдельная PostgreSQL Northwind; его ограничения описаны в
+[эксплуатации](docs/OPERATIONS.md).
+
 1. `MockLLM` не «думает»: ответы заданы сценариями. Проверяется архитектура проверок, а не
    качество конкретной модели; опубликованные метрики к качеству генерации не относятся.
 2. База демонстрационная: SQLite in-memory, 9 строк продаж. Порог «полное сканирование большой
@@ -179,6 +313,7 @@ prototype/
 ## Документация
 
 - `docs/ARCHITECTURE.md` — конвейер, контракты `Verdict` и сигнала, политика остановки.
+- `docs/OPERATIONS.md` — запуск сайта, Docker, базы, ключ DeepSeek и резервные копии.
 - `docs/adr/0001-five-barriers.md` — почему пять детерминированных барьеров.
 - `docs/adr/0002-conservative-stop-policy.md` — почему исправление только по объективному сигналу.
 - `docs/adr/0003-src-layout-and-gates.md` — src-layout и обязательные гейты.

@@ -53,6 +53,7 @@ include = [
     "src/vcsql",
     "tests",
     "run_demo.py",
+    "start.py",
     "conftest.py",
     "Makefile",
     "README.md",

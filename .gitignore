@@ -13,3 +13,4 @@ audit.jsonl
 .env
 *.db
 .docker-state/
+*.db.part

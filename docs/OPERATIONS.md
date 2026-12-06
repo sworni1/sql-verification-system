@@ -1,6 +1,35 @@
 # Эксплуатация VCSQL
 
-## Northwind в Docker на этой машине
+## Чистая установка из GitHub
+
+Нужны Git, Python 3.11+ и запущенный Docker с Compose v2. После `git clone` перейдите
+в каталог репозитория и выполните `python start.py` (`python3 start.py` в Linux/macOS).
+Скрипт не требует pip на хосте. Он создаёт `.env` с уникальными паролями, загружает
+Northwind, собирает образы, импортирует данные и инициализирует сайт.
+Откройте http://127.0.0.1:8001; данные входа — `VCSQL_ADMIN_EMAIL` и
+`VCSQL_ADMIN_PASSWORD` в `.env`. Выберите `Northwind PostgreSQL`.
+
+Для второго независимого стенда можно задать другие имя проекта и порты:
+
+```powershell
+python start.py --project-name vcsql-other --web-port 18001 --db-port 15433
+```
+
+Второй стенд запускайте из отдельной копии репозитория, чтобы `.env` и `.docker-state`
+не использовались совместно. При дальнейших ручных командах передавайте Compose
+то же `-p vcsql-other`; нестандартные порты задайте переменными `VCSQL_WEB_PORT`
+и `NORTHWIND_PORT`. Обычная установка использует порты 8001 и 5433.
+
+Повторный запуск сохраняет настройки и пароли. Он не сбрасывает пароль администратора,
+не перезаписывает непустую Northwind и не синхронизирует существующий профиль модели с `.env`.
+Если первый запуск прерван, выполните ту же команду повторно.
+
+## Northwind в Docker: повторный запуск
+
+Этот стенд уже настроен. Для повторного запуска нужны существующие `.env`,
+`.docker-state/service.db`, `northwind.db` и Docker-том с Northwind.
+Они не входят в репозиторий и создаются через `start.py`. Сам `up` не создаёт пользователей.
+Не заменяйте существующий `.env` шаблоном `.env.example`.
 
 ```powershell
 cd E:\AIP\forum_4.1\prototype
@@ -25,7 +54,7 @@ docker compose -f compose.northwind.yaml up -d --build
 Ключ DeepSeek задаётся в `.env` как `DEEPSEEK_API_KEY`. После изменения ключа:
 
 ```powershell
-docker compose -f compose.northwind.yaml up -d --force-recreate
+docker compose -f compose.northwind.yaml up -d --force-recreate app
 ```
 
 Название модели и URL меняются в настройках модели на сайте Docker-версии.
@@ -33,8 +62,31 @@ docker compose -f compose.northwind.yaml up -d --force-recreate
 
 Для первичного импорта в новую пустую PostgreSQL используется
 `docker compose -f compose.northwind.yaml run --rm northwind-import`.
-Импортёр сохраняет типы, первичные и внешние ключи и отказывается перезаписывать
-непустую базу. Повторный запуск сайта не требует импорта.
+Импортёр сохраняет типы, первичные и внешние ключи. Для существующей базы он сверяет
+набор таблиц и число строк; при совпадении пропускает импорт, иначе останавливается.
+Повторный запуск сайта не требует импорта.
+
+Перенесённая на этом стенде версия: 13 таблиц, 16 282 заказа (`orders`),
+609 283 позиции (`order_details`). Это объём конкретного скачанного файла,
+а не гарантия для любой версии Northwind. Пример запроса без модели:
+
+```sql
+SELECT COUNT(*) AS order_count FROM orders;
+```
+
+### Журналы и резервная копия Northwind
+
+```powershell
+docker compose -f compose.northwind.yaml ps
+docker compose -f compose.northwind.yaml logs --tail 100 app northwind-db
+docker compose -f compose.northwind.yaml exec -T northwind-db pg_dump -U northwind_owner -d northwind -Fc -f /tmp/northwind.dump
+docker compose -f compose.northwind.yaml cp northwind-db:/tmp/northwind.dump ./.docker-state/northwind.dump
+```
+
+Дамп создаётся внутри контейнера, затем копируется как файл; бинарный поток не проходит
+через перенаправление PowerShell. Храните дамп вне Git. Отдельно копируйте
+`.docker-state/service.db` при остановленном сайте и защищённо сохраняйте `.env`.
+Удаление тома PostgreSQL удалит импортированные данные.
 
 ## Настроенный локальный сайт
 
@@ -196,7 +248,7 @@ GET /v1/queries/{id} возвращает трассу и версии; /result 
 с пересечением прав автора и рецензента. Права повторно проверяются перед исполнением,
 публикацией и чтением. Изменение версии настроек запрещает чтение старого результата.
 
-## Docker Compose
+## Альтернативная командная установка: compose.yaml
 
 Задайте VCSQL_DB_PASSWORD (для DSN используйте пароль из URL-безопасных символов).
 В Linux: `export VCSQL_DB_PASSWORD=...`; в PowerShell: `$env:VCSQL_DB_PASSWORD='...'`.
@@ -211,7 +263,7 @@ docker compose exec app vcsql doctor
 ```
 
 Для автономного SQLite-демо: `docker compose --profile demo run --rm demo-init`.
-В TUI создайте SQLite-подключение к `/demo/warehouse.db`. Демо пишет только собственный
+В настройках сайта создайте SQLite-подключение к `/demo/warehouse.db`. Демо пишет только собственный
 именованный том demo-data. На существующем файле инициализация пропускается.
 Семь сценариев отдельно: `vcsql bench --json` без сети и без сервера.
 
