@@ -1,6 +1,7 @@
 """Bootstrap the Docker website using only Python's standard library."""
 
 import argparse
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -12,13 +13,20 @@ ROOT = Path(__file__).resolve().parent
 SOURCE = "https://raw.githubusercontent.com/jpwhite3/northwind-SQLite3/main/dist/northwind.db"
 
 
-def prepare_environment(root: Path) -> dict[str, str]:
+def prepare_environment(root: Path, project_name: str | None = None) -> dict[str, str]:
     path = root / ".env"
     original = path.read_text(encoding="utf-8-sig") if path.exists() else ""
     values = dict(line.split("=", 1) for line in original.splitlines()
                   if line and not line.startswith("#") and "=" in line)
+    if project_name and values.get("COMPOSE_PROJECT_NAME") not in {None, "", project_name}:
+        raise ValueError("This directory already belongs to another Docker project; use a separate clone")
+    suffix = hashlib.sha256(os.path.normcase(str(root.resolve())).encode()).hexdigest()[:10]
+    # Keep installations created before per-directory project names were introduced.
+    legacy = (root / ".docker-state" / "service.db").exists()
     defaults = {"DEEPSEEK_API_KEY": "", "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
-                "DEEPSEEK_MODEL": "deepseek-flash", "VCSQL_ADMIN_EMAIL": "admin@vcsql.local"}
+                "DEEPSEEK_MODEL": "deepseek-flash", "VCSQL_ADMIN_EMAIL": "admin@vcsql.local",
+                "COMPOSE_PROJECT_NAME": project_name or (
+                    "vcsql-northwind" if legacy else f"vcsql-northwind-{suffix}")}
     for key in ("NORTHWIND_DB_PASSWORD", "NORTHWIND_READER_PASSWORD", "VCSQL_ADMIN_PASSWORD"):
         defaults[key] = secrets.token_urlsafe(24)
     added = {}
@@ -54,17 +62,18 @@ def prepare_database(root: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-name", default="vcsql-northwind")
+    parser.add_argument("--project-name")
     parser.add_argument("--web-port", type=int, default=8001)
     parser.add_argument("--db-port", type=int, default=5433)
     args = parser.parse_args()
     subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
-    values = prepare_environment(ROOT)
+    values = prepare_environment(ROOT, args.project_name)
     prepare_database(ROOT)
     (ROOT / ".docker-state").mkdir(exist_ok=True)
     environment = {**os.environ, **values, "VCSQL_WEB_PORT": str(args.web_port),
                    "NORTHWIND_PORT": str(args.db_port)}
-    compose = ["docker", "compose", "-p", args.project_name, "-f", "compose.northwind.yaml"]
+    compose = ["docker", "compose", "-p", values["COMPOSE_PROJECT_NAME"],
+               "-f", "compose.northwind.yaml"]
 
     def run(*arguments: str) -> None:
         subprocess.run([*compose, *arguments], cwd=ROOT, env=environment, check=True)
