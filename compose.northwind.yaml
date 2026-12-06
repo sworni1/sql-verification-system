@@ -1,0 +1,64 @@
+name: vcsql-northwind
+services:
+  northwind-db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: northwind
+      POSTGRES_USER: northwind_owner
+      POSTGRES_PASSWORD: ${NORTHWIND_DB_PASSWORD:?Set NORTHWIND_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - northwind-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U northwind_owner -d northwind"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  northwind-import:
+    profiles: [setup]
+    build: .
+    entrypoint: ["python", "/bootstrap/import_northwind.py"]
+    environment:
+      NORTHWIND_ADMIN_DSN: postgresql://northwind_owner:${NORTHWIND_DB_PASSWORD}@northwind-db:5432/northwind
+      NORTHWIND_READER_PASSWORD: ${NORTHWIND_READER_PASSWORD:?Set NORTHWIND_READER_PASSWORD in .env}
+    volumes:
+      - ./docker/import_northwind.py:/bootstrap/import_northwind.py:ro
+      - ./northwind.db:/data/northwind.db:ro
+    depends_on:
+      northwind-db:
+        condition: service_healthy
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VCSQL_SERVICE_URL: sqlite:////state/service.db
+      NORTHWIND_DSN: postgresql://northwind_reader:${NORTHWIND_READER_PASSWORD}@northwind-db:5432/northwind
+    depends_on:
+      northwind-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - type: bind
+        source: ./.docker-state
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./northwind.db
+        target: /data/northwind.db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local-warehouse.db
+        target: /data/warehouse.db
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  northwind-postgres:

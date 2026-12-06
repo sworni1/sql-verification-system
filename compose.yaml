@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: vcsql
+      POSTGRES_USER: vcsql
+      POSTGRES_PASSWORD: ${VCSQL_DB_PASSWORD:?Set VCSQL_DB_PASSWORD}
+    volumes:
+      - service-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vcsql -d vcsql"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build: .
+    environment:
+      VCSQL_SERVICE_URL: postgresql+psycopg://vcsql:${VCSQL_DB_PASSWORD}@db:5432/vcsql
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - demo-data:/demo:ro
+    depends_on:
+      db:
+        condition: service_healthy
+  demo-init:
+    profiles: [demo]
+    build: .
+    user: "0:0"
+    entrypoint: ["python", "-c"]
+    command: ["from vcsql.schema import build_demo_db; from pathlib import Path; p='/demo/warehouse.db'; build_demo_db(p).close() if not Path(p).exists() else None"]
+    volumes:
+      - demo-data:/demo
+volumes:
+  service-data:
+  demo-data:

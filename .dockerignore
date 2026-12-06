@@ -1,0 +1,12 @@
+.venv
+__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+dist
+tests
+*.db
+*.env
+.env
+.docker-state
